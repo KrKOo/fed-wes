@@ -152,16 +152,19 @@ class WorkflowExecutorService:
     async def list_runs(
         self,
         page_size: int | None = None,
-        page_token: str | None = None,  # noqa: ARG002
+        page_token: str | None = None,
     ) -> RunListResponse:
         """List workflow runs from all engines.
 
         Args:
             page_size: Optional preferred number of runs to return per page.
-            page_token: Optional token for pagination.
+            page_token: Optional token for pagination (represents starting offset).
 
         Returns:
             RunListResponse: A paginated list of workflow runs.
+
+        Raises:
+            ValueError: If page_token is invalid.
 
         """
         all_runs: list[dict[str, Any]] = []
@@ -171,16 +174,35 @@ class WorkflowExecutorService:
             runs, _ = await engine.list_runs(page_size=None, page_token=None)
             all_runs.extend(runs)
 
-        # Apply pagination
-        if page_size is not None:
-            page_size = min(page_size, len(all_runs))
-            all_runs = all_runs[:page_size]
+        total_runs = len(all_runs)
+
+        # Parse page_token as offset (default to 0 if None)
+        try:
+            offset = int(page_token) if page_token is not None else 0
+        except ValueError as exc:
+            msg = f"Invalid page_token '{page_token}'. Must be an integer."
+            raise ValueError(msg) from exc
+
+        # Validate offset is within bounds
+        if offset < 0 or offset > total_runs:
+            msg = f"Invalid page_token '{page_token}'. Offset out of range."
+            raise ValueError(msg)
+
+        # Determine end index
+        end_index = (
+            total_runs if page_size is None else min(offset + page_size, total_runs)
+        )
+
+        # Slice runs from offset to end_index
+        paginated_runs = all_runs[offset:end_index]
+
+        # Calculate next page token
+        next_offset = end_index
+        next_page_token = str(next_offset) if next_offset < total_runs else None
 
         return RunListResponse(
-            runs=[RunStatus(**run) for run in all_runs],
-            next_page_token=""
-            if len(all_runs) < (page_size or len(all_runs))
-            else "mock_token",
+            runs=[RunStatus(**run) for run in paginated_runs],
+            next_page_token=next_page_token,
         )
 
     async def run_workflow(  # noqa: PLR0913

@@ -179,14 +179,14 @@ class MockWorkflowEngine(WorkflowEngine):
         self,
         run_id: str,
         page_size: int | None = None,
-        page_token: str | None = None,  # noqa: ARG002
+        page_token: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """List tasks for a workflow run.
 
         Args:
             run_id: The ID of the workflow run.
             page_size: Optional preferred number of tasks to return per page.
-            page_token: Optional token for pagination.
+            page_token: Optional token for pagination (represents starting offset).
 
         Returns:
             tuple[list[dict[str, Any]], str | None]: A tuple containing:
@@ -194,7 +194,7 @@ class MockWorkflowEngine(WorkflowEngine):
                 - Next page token (or None if no more pages)
 
         Raises:
-            ValueError: If the run_id is not found.
+            ValueError: If the run_id is not found or page_token is invalid.
 
         """
         if run_id not in self._runs:
@@ -202,15 +202,33 @@ class MockWorkflowEngine(WorkflowEngine):
             raise ValueError(msg)
 
         tasks = list(self._tasks.get(run_id, {}).values())
+        total_tasks = len(tasks)
 
-        # Apply pagination
-        if page_size is not None:
-            page_size = min(page_size, len(tasks))
-            tasks = tasks[:page_size]
+        # Parse page_token as offset (default to 0 if None)
+        try:
+            offset = int(page_token) if page_token is not None else 0
+        except ValueError as exc:
+            msg = f"Invalid page_token '{page_token}'. Must be an integer."
+            raise ValueError(msg) from exc
 
-        next_page_token = "" if len(tasks) < (page_size or len(tasks)) else "mock_token"
+        # Validate offset is within bounds
+        if offset < 0 or offset > total_tasks:
+            msg = f"Invalid page_token '{page_token}'. Offset out of range."
+            raise ValueError(msg)
 
-        return tasks, next_page_token
+        # Determine end index
+        end_index = (
+            total_tasks if page_size is None else min(offset + page_size, total_tasks)
+        )
+
+        # Slice tasks from offset to end_index
+        paginated_tasks = tasks[offset:end_index]
+
+        # Calculate next page token
+        next_offset = end_index
+        next_page_token = str(next_offset) if next_offset < total_tasks else None
+
+        return paginated_tasks, next_page_token
 
     async def get_task(self, run_id: str, task_id: str) -> dict[str, Any]:
         """Get information about a specific task.
@@ -240,27 +258,48 @@ class MockWorkflowEngine(WorkflowEngine):
     async def list_runs(
         self,
         page_size: int | None = None,
-        page_token: str | None = None,  # noqa: ARG002
+        page_token: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """List workflow runs managed by this engine.
 
         Args:
             page_size: Optional preferred number of runs to return per page.
-            page_token: Optional token for pagination.
+            page_token: Optional token for pagination (represents starting offset).
 
         Returns:
             tuple[list[dict[str, Any]], str | None]: A tuple containing:
                 - List of run dictionaries
                 - Next page token (or None if no more pages)
 
+        Raises:
+            ValueError: If page_token is invalid.
+
         """
         runs = list(self._runs.values())
+        total_runs = len(runs)
 
-        # Apply pagination
-        if page_size is not None:
-            page_size = min(page_size, len(runs))
-            runs = runs[:page_size]
+        # Parse page_token as offset (default to 0 if None)
+        try:
+            offset = int(page_token) if page_token is not None else 0
+        except ValueError as exc:
+            msg = f"Invalid page_token '{page_token}'. Must be an integer."
+            raise ValueError(msg) from exc
 
-        next_page_token = "" if len(runs) < (page_size or len(runs)) else "mock_token"
+        # Validate offset is within bounds
+        if offset < 0 or offset > total_runs:
+            msg = f"Invalid page_token '{page_token}'. Offset out of range."
+            raise ValueError(msg)
 
-        return runs, next_page_token
+        # Determine end index
+        end_index = (
+            total_runs if page_size is None else min(offset + page_size, total_runs)
+        )
+
+        # Slice runs from offset to end_index
+        paginated_runs = runs[offset:end_index]
+
+        # Calculate next page token
+        next_offset = end_index
+        next_page_token = str(next_offset) if next_offset < total_runs else None
+
+        return paginated_runs, next_page_token
