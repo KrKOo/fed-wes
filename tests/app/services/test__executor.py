@@ -4,7 +4,7 @@ import pytest
 
 from app.schemas.wes import RunId, State
 from app.services.engines.mock import MockWorkflowEngine
-from app.services.executor import WorkflowExecutorService
+from app.services.workflow_executor import WorkflowExecutorService
 
 
 class MockWorkflowEngine2(MockWorkflowEngine):

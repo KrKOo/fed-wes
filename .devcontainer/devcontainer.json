@@ -1,9 +1,10 @@
 {
     "name": "uv",
     "dockerComposeFile": "../.devcontainer/docker-compose.yml",
-    "forwardPorts": [8000],
+    "forwardPorts": [8000, 6379],
     "service": "vscode",
     "runServices": [
+        "redis",
         "vscode"
     ],
     "remoteUser": "vscode",
