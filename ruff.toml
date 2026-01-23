@@ -83,4 +83,4 @@ line-ending = "auto"
 
 [lint.per-file-ignores]
 # Ignore all directories named `tests`.
-"tests/**" = ["INP001", "S101"]
+"tests/**" = ["INP001", "S101", "PLR2004", "S105", "S106", "SLF001"]
