@@ -7,6 +7,7 @@ workflow tasks asynchronously in worker processes.
 from typing import TYPE_CHECKING
 
 from celery import Celery
+from celery.schedules import schedule
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -26,6 +27,19 @@ def init_celery(settings: Settings) -> Celery:
         Celery: The configured Celery application.
 
     """
+    # Build beat schedule based on settings
+    beat_schedule = {}
+    if settings.PROCESS_MONITOR_CELERY_BEAT_ENABLED:
+        beat_schedule = {
+            "monitor-workflows-periodic": {
+                "task": "app.services.celery_tasks.monitor_workflows",
+                "schedule": schedule(
+                    run_every=settings.PROCESS_MONITOR_CELERY_BEAT_SCHEDULE
+                ),
+                "options": {"expires": 60},  # Task expires after 60s if not picked up
+            }
+        }
+
     celery_app.conf.update(
         broker_url=settings.CELERY_BROKER_URL,
         result_backend=settings.CELERY_RESULT_BACKEND,
@@ -38,6 +52,7 @@ def init_celery(settings: Settings) -> Celery:
         accept_content=["json"],
         timezone="UTC",
         enable_utc=True,
+        beat_schedule=beat_schedule,
     )
     return celery_app
 

@@ -1,13 +1,16 @@
 """Snakemake Workflow Engine Implementation.
 
 This module provides a Snakemake workflow engine that executes workflows
-using Celery workers.
+using Celery workers with process monitoring.
 """
 
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.celery_app import celery_app
+from app.config import Settings
 from app.schemas.wes import State
 from app.services.engines.base import WorkflowEngine
 from app.services.executors.snakemake import SnakemakeSubprocessExecutor
@@ -15,18 +18,67 @@ from app.services.executors.snakemake import SnakemakeSubprocessExecutor
 if TYPE_CHECKING:
     from celery.result import AsyncResult
 
+    from app.repositories.task_repository import TaskRepository
+    from app.repositories.workflow_run_repository import WorkflowRunRepository
+    from app.services.monitors.file_based import FileBasedProcessMonitor
+
 
 class SnakemakeWorkflowEngine(WorkflowEngine):
-    """Snakemake workflow engine using Celery workers.
+    """Snakemake workflow engine using Celery workers with process monitoring.
 
     This engine submits Snakemake workflows to Celery workers for execution
-    and tracks their state by querying Celery task results and parsing logs.
+    and tracks their state using a process monitor that polls log files.
     """
 
-    def __init__(self) -> None:
-        """Initialize the Snakemake workflow engine."""
+    def __init__(
+        self,
+        workflow_run_repo: WorkflowRunRepository | None = None,
+        task_repo: TaskRepository | None = None,
+        monitor: FileBasedProcessMonitor | None = None,
+    ) -> None:
+        """Initialize the Snakemake workflow engine.
+
+        Args:
+            workflow_run_repo: Repository for workflow run state storage.
+                If None, creates a new instance.
+            task_repo: Repository for task state storage.
+                If None, creates a new instance.
+            monitor: Process monitor for tracking workflow execution.
+                If None, creates a new instance.
+
+        """
         self._executor = SnakemakeSubprocessExecutor()
-        self._runs: dict[str, dict[str, Any]] = {}
+
+        # Initialize repositories
+        if workflow_run_repo is None:
+            from app.repositories.workflow_run_repository import WorkflowRunRepository
+
+            self._workflow_run_repo = WorkflowRunRepository()
+        else:
+            self._workflow_run_repo = workflow_run_repo
+
+        if task_repo is None:
+            from app.repositories.task_repository import TaskRepository
+
+            self._task_repo = TaskRepository()
+        else:
+            self._task_repo = task_repo
+
+        # Initialize monitor
+        if monitor is None:
+            from app.services.monitors.file_based import FileBasedProcessMonitor
+
+            # Get settings for polling interval
+            settings = Settings()
+
+            self._monitor = FileBasedProcessMonitor(
+                executor=self._executor,
+                workflow_run_repo=self._workflow_run_repo,
+                task_repo=self._task_repo,
+                polling_interval=settings.PROCESS_MONITOR_POLLING_INTERVAL,
+            )
+        else:
+            self._monitor = monitor
 
     @property
     def name(self) -> str:
@@ -70,17 +122,26 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             engine_parameters=engine_parameters,
         )
 
-        # Submit the task to Celery
+        # Generate log file path
+        import uuid
+
+        run_id = str(uuid.uuid4())
+        log_dir = os.getenv("PROCESS_MONITOR_LOG_DIR", "/tmp/wes_logs")  # noqa: S108
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        log_path = Path(log_dir) / f"{run_id}.log"
+
+        # Submit the task to Celery with log path
         task = celery_app.send_task(
             "app.services.celery_tasks.execute_subprocess_task",
             args=[command],
-            kwargs={"executor_name": "snakemake"},
+            kwargs={
+                "executor_name": "snakemake",
+                "log_path": log_path,
+            },
         )
 
-        run_id = task.id
-
-        # Store run metadata
-        self._runs[run_id] = {
+        # Store run metadata in repository
+        run_data = {
             "run_id": run_id,
             "state": State.QUEUED,
             "workflow_url": workflow_url,
@@ -90,9 +151,20 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             "engine_parameters": engine_parameters,
             "workflow_params": workflow_params,
             "task_id": task.id,
+            "celery_task_id": task.id,
             "start_time": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end_time": None,
+            "log_path": log_path,
+            "last_updated": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "tags": {},
         }
+        self._workflow_run_repo.save(run_id, run_data)
+
+        # Start monitoring the workflow
+        celery_app.send_task(
+            "app.services.celery_tasks.start_monitoring",
+            args=[run_id, log_path],
+        )
 
         return run_id
 
@@ -121,34 +193,41 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             ValueError: If the run_id is not found.
 
         """
-        if run_id not in self._runs:
+        run_data = self._workflow_run_repo.get(run_id)
+        if run_data is None:
             msg = f"Workflow run '{run_id}' not found"
             raise ValueError(msg)
 
-        task = self._get_task_result(run_id)
+        # First check the state from repository (updated by monitor)
+        state = run_data.get("state", State.UNKNOWN)
 
-        # Map Celery task states to WES states
-        state_mapping: dict[str, State] = {
-            "PENDING": State.QUEUED,
-            "STARTED": State.INITIALIZING,
-            "FAILURE": State.EXECUTOR_ERROR,
-            "REVOKED": State.CANCELED,
-        }
+        # If state is still QUEUED or UNKNOWN, check Celery task
+        if state in {State.QUEUED, State.UNKNOWN}:
+            task = self._get_task_result(run_id)
 
-        # Check for direct state mapping
-        if task.state in state_mapping:
-            return state_mapping[task.state]
+            # Map Celery task states to WES states
+            state_mapping: dict[str, State] = {
+                "PENDING": State.QUEUED,
+                "STARTED": State.INITIALIZING,
+                "FAILURE": State.EXECUTOR_ERROR,
+                "REVOKED": State.CANCELED,
+            }
 
-        # Handle SUCCESS state - check result state from parsed logs
-        if task.state == "SUCCESS":
-            if task.result and isinstance(task.result, dict):
-                result_state = task.result.get("state")
-                if result_state:
-                    return State(result_state)
-            return State.COMPLETE
+            if task.state in state_mapping:
+                state = state_mapping[task.state]
+                # Update repository with new state
+                self._workflow_run_repo.update_state(run_id, state)
 
-        # Default to UNKNOWN for other states
-        return State.UNKNOWN
+            # Handle SUCCESS state
+            elif task.state == "SUCCESS":
+                if task.result and isinstance(task.result, dict):
+                    result_state = task.result.get("state")
+                    state = State(result_state) if result_state else State.COMPLETE
+                else:
+                    state = State.COMPLETE
+                self._workflow_run_repo.update_state(run_id, state)
+
+        return state
 
     async def get_run_log(self, run_id: str) -> dict[str, Any]:
         """Get detailed log information for a workflow run.
@@ -164,31 +243,37 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             ValueError: If the run_id is not found.
 
         """
-        if run_id not in self._runs:
+        run_data = self._workflow_run_repo.get(run_id)
+        if run_data is None:
             msg = f"Workflow run '{run_id}' not found"
             raise ValueError(msg)
 
-        run = self._runs[run_id]
-        task = self._get_task_result(run_id)
-
         # Get the current state
         state = await self.get_run_status(run_id)
+
+        # Get tasks from repository
+        tasks = self._task_repo.get_tasks_by_run(run_id)
 
         # Build the run log response
         log_data: dict[str, Any] = {
             "run_id": run_id,
             "request": {
-                "workflow_type": run["workflow_type"],
-                "workflow_type_version": run["workflow_type_version"],
-                "workflow_url": run["workflow_url"],
-                "tags": run.get("tags"),
+                "workflow_type": run_data["workflow_type"],
+                "workflow_type_version": run_data["workflow_type_version"],
+                "workflow_url": run_data["workflow_url"],
+                "tags": run_data.get("tags"),
             },
             "state": state,
             "task_logs_url": f"/ga4gh/wes/v1/runs/{run_id}/tasks",
-            "outputs": {},
+            "outputs": run_data.get("outputs", {}),
         }
 
-        # If the task is complete, add execution details
+        # Add task logs if available
+        if tasks:
+            log_data["task_logs"] = tasks
+
+        # If the Celery task is complete, add execution details
+        task = self._get_task_result(run_id)
         if task.ready() and task.result and isinstance(task.result, dict):
             log_data["run_log"] = {
                 "name": "snakemake",
@@ -199,11 +284,6 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
                 "stdout": task.result.get("stdout", "")[:1000],  # Truncate for response
                 "stderr": task.result.get("stderr", "")[:1000],  # Truncate for response
             }
-
-            # Parse logs for outputs
-            if task.result.get("stdout"):
-                parsed = self._executor.parse_logs(task.result["stdout"])
-                log_data["outputs"] = parsed.get("outputs", {})
 
         return log_data
 
@@ -217,15 +297,24 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             ValueError: If the run_id is not found.
 
         """
-        if run_id not in self._runs:
+        run_data = self._workflow_run_repo.get(run_id)
+        if run_data is None:
             msg = f"Workflow run '{run_id}' not found"
             raise ValueError(msg)
 
+        # Revoke the Celery task
         task = self._get_task_result(run_id)
         task.revoke(terminate=True)
 
         # Update the state to CANCELED
-        self._runs[run_id]["state"] = State.CANCELED
+        self._workflow_run_repo.update_state(run_id, State.CANCELED)
+        self._workflow_run_repo.update_end_time(run_id)
+
+        # Stop monitoring
+        celery_app.send_task(
+            "app.services.celery_tasks.stop_monitoring",
+            args=[run_id],
+        )
 
     async def list_tasks(
         self,
@@ -249,19 +338,13 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             ValueError: If the run_id is not found or page_token is invalid.
 
         """
-        if run_id not in self._runs:
+        run_data = self._workflow_run_repo.get(run_id)
+        if run_data is None:
             msg = f"Workflow run '{run_id}' not found"
             raise ValueError(msg)
 
-        task = self._get_task_result(run_id)
-
-        # Get tasks from parsed logs
-        tasks: list[dict[str, Any]] = []
-        if task.ready() and task.result and isinstance(task.result, dict):
-            stdout = task.result.get("stdout", "")
-            parsed = self._executor.parse_logs(stdout)
-            tasks = parsed.get("tasks", [])
-
+        # Get tasks from repository
+        tasks = self._task_repo.get_tasks_by_run(run_id)
         total_tasks = len(tasks)
 
         # Parse page_token as offset (default to 0 if None)
@@ -305,26 +388,18 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             ValueError: If the run_id or task_id is not found.
 
         """
-        if run_id not in self._runs:
+        run_data = self._workflow_run_repo.get(run_id)
+        if run_data is None:
             msg = f"Workflow run '{run_id}' not found"
             raise ValueError(msg)
 
-        task = self._get_task_result(run_id)
+        # Get task from repository
+        task = self._task_repo.get_task(run_id, task_id)
+        if task is None:
+            msg = f"Task '{task_id}' not found in workflow run '{run_id}'"
+            raise ValueError(msg)
 
-        # Get tasks from parsed logs
-        tasks: list[dict[str, Any]] = []
-        if task.ready() and task.result and isinstance(task.result, dict):
-            stdout = task.result.get("stdout", "")
-            parsed = self._executor.parse_logs(stdout)
-            tasks = parsed.get("tasks", [])
-
-        # Find the requested task
-        for task_info in tasks:
-            if task_info.get("id") == task_id:
-                return task_info
-
-        msg = f"Task '{task_id}' not found in workflow run '{run_id}'"
-        raise ValueError(msg)
+        return task
 
     async def list_runs(
         self,
@@ -346,7 +421,7 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             ValueError: If page_token is invalid.
 
         """
-        runs = list(self._runs.values())
+        runs = self._workflow_run_repo.list_all()
         total_runs = len(runs)
 
         # Parse page_token as offset (default to 0 if None)
@@ -374,3 +449,12 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         next_page_token = str(next_offset) if next_offset < total_runs else None
 
         return paginated_runs, next_page_token
+
+    def get_monitor(self) -> FileBasedProcessMonitor:
+        """Get the process monitor instance.
+
+        Returns:
+            FileBasedProcessMonitor: The process monitor instance.
+
+        """
+        return self._monitor

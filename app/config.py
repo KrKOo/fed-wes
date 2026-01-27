@@ -27,3 +27,12 @@ class Settings(BaseSettings):
     CELERY_TASK_TRACK_STARTED: bool = True
     CELERY_TASK_TIME_LIMIT: int = 86400  # 24 hours
     CELERY_TASK_SOFT_TIME_LIMIT: int = 82800  # 23 hours
+
+    # Process Monitoring Configuration
+    PROCESS_MONITOR_ENABLED: bool = True
+    PROCESS_MONITOR_POLLING_INTERVAL: int = 30  # seconds
+    PROCESS_MONITOR_LOG_DIR: str = "/tmp/wes_logs"  # noqa: S108
+    PROCESS_MONITOR_CELERY_BEAT_ENABLED: bool = True
+    PROCESS_MONITOR_CELERY_BEAT_SCHEDULE: int = (
+        30  # seconds between monitor_workflows tasks
+    )

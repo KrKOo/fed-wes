@@ -4,9 +4,9 @@ This module provides an abstract base class for subprocess-based workflow
 execution that can be used with Celery workers.
 """
 
-import subprocess
 from abc import abstractmethod
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from app.schemas.wes import State
@@ -52,16 +52,109 @@ class SubprocessExecutor:
 
         """
 
+    def _execute_with_log_file(
+        self,
+        command: list[str],
+        working_dir: str | None,
+        log_path: str,
+    ) -> tuple[int, str, str]:
+        """Execute subprocess with real-time log file output.
+
+        Args:
+            command: The command line arguments to execute.
+            working_dir: Optional working directory for the subprocess.
+            log_path: Path to write log output to file.
+
+        Returns:
+            tuple[int, str, str]: Exit code, stdout, stderr.
+
+        """
+        import select
+        import subprocess as sp
+
+        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        with Path(log_path).open("w", encoding="utf-8") as log_file:
+            process = sp.Popen(  # noqa: S603
+                command,
+                cwd=working_dir,
+                stdout=sp.PIPE,
+                stderr=sp.PIPE,
+                text=True,
+                shell=False,
+            )
+
+            stdout_lines = []
+            stderr_lines = []
+
+            while True:
+                if process.poll() is not None:
+                    remaining_stdout, remaining_stderr = process.communicate()
+                    if remaining_stdout:
+                        log_file.write(remaining_stdout)
+                        stdout_lines.append(remaining_stdout)
+                    if remaining_stderr:
+                        log_file.write(remaining_stderr)
+                        stderr_lines.append(remaining_stderr)
+                    break
+
+                readable, _, _ = select.select(
+                    [process.stdout, process.stderr], [], [], 0.1
+                )
+                for stream in readable:
+                    if stream is None:
+                        continue
+                    line = stream.readline()
+                    if line:
+                        log_file.write(line)
+                        log_file.flush()
+                        if stream is process.stdout:
+                            stdout_lines.append(line)
+                        else:
+                            stderr_lines.append(line)
+
+            returncode = process.wait()
+            return returncode, "".join(stdout_lines), "".join(stderr_lines)
+
+    def _execute_simple(
+        self,
+        command: list[str],
+        working_dir: str | None,
+    ) -> tuple[int, str, str]:
+        """Execute subprocess and capture output in memory.
+
+        Args:
+            command: The command line arguments to execute.
+            working_dir: Optional working directory for the subprocess.
+
+        Returns:
+            tuple[int, str, str]: Exit code, stdout, stderr.
+
+        """
+        import subprocess as sp
+
+        result = sp.run(  # noqa: S603
+            command,
+            cwd=working_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            shell=False,
+        )
+        return result.returncode, result.stdout, result.stderr
+
     def execute(
         self,
         command: list[str],
         working_dir: str | None = None,
+        log_path: str | None = None,
     ) -> dict[str, Any]:
         """Execute the subprocess and capture output.
 
         Args:
             command: The command line arguments to execute.
             working_dir: Optional working directory for the subprocess.
+            log_path: Optional path to write log output to file. If provided,
+                stdout and stderr will be written to this file in real-time.
 
         Returns:
             dict[str, Any]: A dictionary containing execution results:
@@ -77,17 +170,13 @@ class SubprocessExecutor:
         start_time_str = start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
         try:
-            # Command is built internally by executor classes, not from user input
-            result = subprocess.run(  # noqa: S603
-                command,
-                cwd=working_dir,
-                capture_output=True,
-                text=True,
-                check=False,
-                shell=False,
-            )
+            if log_path:
+                returncode, stdout, stderr = self._execute_with_log_file(
+                    command, working_dir, log_path
+                )
+            else:
+                returncode, stdout, stderr = self._execute_simple(command, working_dir)
         except FileNotFoundError as exc:
-            # Command not found
             end_time = datetime.now(UTC)
             return {
                 "exit_code": -1,
@@ -101,13 +190,12 @@ class SubprocessExecutor:
         end_time = datetime.now(UTC)
         end_time_str = end_time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        # Determine final state based on exit code
-        state = State.COMPLETE if result.returncode == 0 else State.EXECUTOR_ERROR
+        state = State.COMPLETE if returncode == 0 else State.EXECUTOR_ERROR
 
         return {
-            "exit_code": result.returncode,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
+            "exit_code": returncode,
+            "stdout": stdout,
+            "stderr": stderr,
             "start_time": start_time_str,
             "end_time": end_time_str,
             "state": state,
