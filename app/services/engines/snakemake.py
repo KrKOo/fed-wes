@@ -4,13 +4,11 @@ This module provides a Snakemake workflow engine that executes workflows
 using Celery workers with process monitoring.
 """
 
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.celery_app import celery_app
-from app.config import Settings
 from app.schemas.wes import State
 from app.services.engines.base import WorkflowEngine
 from app.services.executors.snakemake import SnakemakeSubprocessExecutor
@@ -18,6 +16,7 @@ from app.services.executors.snakemake import SnakemakeSubprocessExecutor
 if TYPE_CHECKING:
     from celery.result import AsyncResult
 
+    from app.config import CeleryConfig, SnakemakeConfig
     from app.repositories.task_repository import TaskRepository
     from app.repositories.workflow_run_repository import WorkflowRunRepository
     from app.services.monitors.file_based import FileBasedProcessMonitor
@@ -32,6 +31,8 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
 
     def __init__(
         self,
+        snakemake_config: SnakemakeConfig,
+        celery_config: CeleryConfig,
         workflow_run_repo: WorkflowRunRepository | None = None,
         task_repo: TaskRepository | None = None,
         monitor: FileBasedProcessMonitor | None = None,
@@ -39,6 +40,10 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         """Initialize the Snakemake workflow engine.
 
         Args:
+            snakemake_config: Configuration settings for Snakemake execution,
+                including paths, resources, and execution parameters.
+            celery_config: Configuration settings for Celery task queue,
+                including broker URL, backend URL, and process monitoring settings.
             workflow_run_repo: Repository for workflow run state storage.
                 If None, creates a new instance.
             task_repo: Repository for task state storage.
@@ -47,7 +52,9 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
                 If None, creates a new instance.
 
         """
-        self._executor = SnakemakeSubprocessExecutor()
+        self.snakemake_config = snakemake_config
+        self.celery_config = celery_config
+        self._executor = SnakemakeSubprocessExecutor(snakemake_config=snakemake_config)
 
         # Initialize repositories
         if workflow_run_repo is None:
@@ -69,13 +76,11 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             from app.services.monitors.file_based import FileBasedProcessMonitor
 
             # Get settings for polling interval
-            settings = Settings()
-
             self._monitor = FileBasedProcessMonitor(
                 executor=self._executor,
                 workflow_run_repo=self._workflow_run_repo,
                 task_repo=self._task_repo,
-                polling_interval=settings.PROCESS_MONITOR_POLLING_INTERVAL,
+                polling_interval=celery_config.process_monitor_polling_interval,
             )
         else:
             self._monitor = monitor
@@ -117,7 +122,7 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         """
         # Build the Snakemake command
         command = self._executor.build_command(
-            workflow_url=workflow_url,
+            workflow_path=workflow_url,
             workflow_params=workflow_params,
             engine_parameters=engine_parameters,
         )
@@ -126,7 +131,7 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         import uuid
 
         run_id = str(uuid.uuid4())
-        log_dir = os.getenv("PROCESS_MONITOR_LOG_DIR", "/tmp/wes_logs")  # noqa: S108
+        log_dir = self.celery_config.process_monitor_log_dir
         Path(log_dir).mkdir(parents=True, exist_ok=True)
         log_path = Path(log_dir) / f"{run_id}.log"
 
@@ -136,7 +141,7 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             args=[command],
             kwargs={
                 "executor_name": "snakemake",
-                "log_path": log_path,
+                "log_path": str(log_path),
             },
         )
 
@@ -163,7 +168,7 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         # Start monitoring the workflow
         celery_app.send_task(
             "app.services.celery_tasks.start_monitoring",
-            args=[run_id, log_path],
+            args=[run_id, str(log_path)],
         )
 
         return run_id
@@ -177,8 +182,21 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         Returns:
             AsyncResult: The Celery task result.
 
+        Raises:
+            ValueError: If the run_id is not found.
+
         """
-        return celery_app.AsyncResult(run_id)
+        run_data = self._workflow_run_repo.get(run_id)
+        if run_data is None:
+            msg = f"Workflow run '{run_id}' not found"
+            raise ValueError(msg)
+
+        celery_task_id = run_data.get("celery_task_id")
+        if celery_task_id is None:
+            msg = f"Celery task ID not found for workflow run '{run_id}'"
+            raise ValueError(msg)
+
+        return celery_app.AsyncResult(celery_task_id)
 
     async def get_run_status(self, run_id: str) -> State:
         """Get the current state of a workflow run.

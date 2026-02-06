@@ -19,6 +19,8 @@ dependencies = [
     "pydantic-settings>=2.11.0",
     "redis>=7.1.0",
     "snakemake>=9.15.0",
+    "snakemake-executor-plugin-tes",
+    "snakemake-storage-plugin-s3>=0.3.6",
 ]
 
 [dependency-groups]
@@ -38,6 +40,10 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.uv.sources]
+snakemake = { git = "https://github.com/KrKOo/snakemake.git", branch = "passthrough-input-mapping" }
+snakemake-executor-plugin-tes = { git = "https://github.com/KrKOo/snakemake-executor-plugin-tes.git", branch = "auth-passthrough" }
 
 [build-system]
 requires = ["hatchling"]

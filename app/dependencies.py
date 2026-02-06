@@ -5,11 +5,11 @@ from app.services.engines import MockWorkflowEngine, SnakemakeWorkflowEngine
 
 # Initialize Celery with settings
 settings = Settings()
-init_celery(settings)
+init_celery(settings.celery)
 
 # Create and register workflow engines
 mock_workflow_engine = MockWorkflowEngine()
-snakemake_workflow_engine = SnakemakeWorkflowEngine()
+snakemake_workflow_engine = SnakemakeWorkflowEngine(settings.snakemake, settings.celery)
 
 workflow_executor = WorkflowExecutorService()
 workflow_executor.register_engine(mock_workflow_engine)

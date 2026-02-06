@@ -19,9 +19,7 @@ ENV PYTHONDONTWRITEBYTECODE=True \
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-    # For OpenCV etc...
     libgl1 libglib2.0-0 \
-    # To remove the image size, it is recommended refresh the package cache as follows
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

@@ -27,7 +27,8 @@
         }
     ],
     "features": {
-        "ghcr.io/dhoeric/features/hadolint:1": {}
+        "ghcr.io/dhoeric/features/hadolint:1": {},
+        "ghcr.io/42atomys/devcontainers-features/redis-cli:1": {}
     },
     "customizations": {
         "vscode": {

@@ -23,14 +23,14 @@ class SubprocessExecutor:
     @abstractmethod
     def build_command(
         self,
-        workflow_url: str,
+        workflow_path: str,
         workflow_params: dict[str, Any],
         engine_parameters: dict[str, str] | None,
     ) -> list[str]:
         """Build the command line arguments for the subprocess.
 
         Args:
-            workflow_url: URL or path to the workflow file.
+            workflow_path: Path to the workflow file.
             workflow_params: Workflow parameters.
             engine_parameters: Additional engine-specific parameters.
 

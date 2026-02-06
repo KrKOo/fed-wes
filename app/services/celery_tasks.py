@@ -7,7 +7,7 @@ and monitoring running workflows.
 from typing import TYPE_CHECKING, Any
 
 from app.celery_app import celery_app
-from app.config import Settings
+from app.config import CeleryConfig, SnakemakeConfig
 from app.services.executors.snakemake import SnakemakeSubprocessExecutor
 
 if TYPE_CHECKING:
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 # Executor registry - maps executor names to executor instances
 _EXECUTOR_REGISTRY: dict[str, SubprocessExecutor] = {
-    "snakemake": SnakemakeSubprocessExecutor(),
+    "snakemake": SnakemakeSubprocessExecutor(snakemake_config=SnakemakeConfig()),
 }
 
 # Global monitor instance (initialized on first use)
@@ -37,7 +37,7 @@ def _get_monitor() -> FileBasedProcessMonitor:
         from app.services.monitors.file_based import FileBasedProcessMonitor
 
         # Get settings for polling interval
-        settings = Settings()
+        config = CeleryConfig()
 
         # Create repositories
         workflow_run_repo = WorkflowRunRepository()
@@ -48,7 +48,7 @@ def _get_monitor() -> FileBasedProcessMonitor:
             executor=_EXECUTOR_REGISTRY["snakemake"],
             workflow_run_repo=workflow_run_repo,
             task_repo=task_repo,
-            polling_interval=settings.PROCESS_MONITOR_POLLING_INTERVAL,
+            polling_interval=config.process_monitor_polling_interval,
         )
     return _monitor
 

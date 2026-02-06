@@ -4,11 +4,16 @@ This module provides a Snakemake-specific implementation of the SubprocessExecut
 for running Snakemake workflows as subprocesses.
 """
 
+from __future__ import annotations
+
 import re
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from app.schemas.wes import State
 from app.services.executors.base import SubprocessExecutor
+
+if TYPE_CHECKING:
+    from app.config import SnakemakeConfig
 
 
 class SnakemakeSubprocessExecutor(SubprocessExecutor):
@@ -17,6 +22,11 @@ class SnakemakeSubprocessExecutor(SubprocessExecutor):
     This executor builds Snakemake command line arguments and parses
     Snakemake log output to track workflow state and task information.
     """
+
+    def __init__(self, snakemake_config: SnakemakeConfig) -> None:
+        """Initialize the SnakemakeSubprocessExecutor."""
+        super().__init__()
+        self.snakemake_config = snakemake_config
 
     # Regex patterns for parsing Snakemake log output
     _PATTERNS: ClassVar[dict[str, re.Pattern[str]]] = {
@@ -32,43 +42,65 @@ class SnakemakeSubprocessExecutor(SubprocessExecutor):
 
     def build_command(
         self,
-        workflow_url: str,
+        workflow_path: str,
         workflow_params: dict[str, Any],
-        engine_parameters: dict[str, str] | None,
+        engine_parameters: dict[str, str] | None,  # noqa: ARG002
     ) -> list[str]:
         """Build the Snakemake command line arguments.
 
         Args:
-            workflow_url: URL or path to the Snakefile.
-            workflow_params: Workflow parameters (passed as config).
+            workflow_path: URL or path to the Snakefile.
+            workflow_params: Workflow parameters.
             engine_parameters: Additional Snakemake parameters.
 
         Returns:
             list[str]: The Snakemake command line arguments.
 
         """
-        command = ["snakemake", "--snakefile", workflow_url]
+        command = ["snakemake", "--snakefile", workflow_path]
 
         # Add workflow parameters as config
         if workflow_params:
-            for key, value in workflow_params.items():
-                command.extend(["--config", f"{key}={value}"])
+            command.append("--config")
+            command.extend([f"{key}={value}" for key, value in workflow_params.items()])
 
-        # Add engine-specific parameters
-        if engine_parameters:
-            for key, value in engine_parameters.items():
-                # Convert underscores to dashes for CLI arguments
-                cli_key = key.replace("_", "-")
-                command.extend([f"--{cli_key}", value])
+        dataset: str = workflow_params.get("dataset", "")
 
         # Add common options for better logging
         command.extend(
             [
-                "--printshellcmds",
-                "--verbose",
-                "--keep-going",
+                "--executor",
+                "tes",
+                "--jobs",
+                f"{self.snakemake_config.jobs}",
+                "--tes-url",
+                f"{self.snakemake_config.tes_url}",
+                "--tes-user",
+                f"{self.snakemake_config.tes_user}",
+                "--tes-password",
+                f"{self.snakemake_config.tes_password}",
+                "--default-storage-provider",
+                self.snakemake_config.default_storage_provider,
+                "--default-storage-prefix",
+                f"{self.snakemake_config.storage_prefix}",
+                "--storage-s3-endpoint-url",
+                f"{self.snakemake_config.s3_endpoint_url}",
+                "--storage-s3-access-key",
+                f"{self.snakemake_config.s3_access_key}",
+                "--storage-s3-secret-key",
+                f"{self.snakemake_config.s3_secret_key}",
+                "--container-image",
+                f"{self.snakemake_config.container_image}",
             ]
         )
+
+        if dataset:
+            command.extend(
+                [
+                    "--input-passthrough-mapping",
+                    f"input={self.snakemake_config.input_storage_prefix}/{dataset}",
+                ]
+            )
 
         return command
 
