@@ -10,7 +10,7 @@ import re
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from app.schemas.wes import State
-from app.services.executors.base import SubprocessExecutor
+from app.services.executors.base import SubprocessExecutor, WorkflowStatus
 
 if TYPE_CHECKING:
     from app.config import SnakemakeConfig
@@ -104,99 +104,43 @@ class SnakemakeSubprocessExecutor(SubprocessExecutor):
 
         return command
 
-    def _parse_state(self, line: str) -> dict[str, Any] | None:
-        """Parse workflow state from a log line.
+    def get_status(self, logs: str) -> WorkflowStatus:
+        """Extract TES task IDs and determine workflow state from logs.
+
+        This method performs whole-log parsing to extract TES task IDs and
+        determine the workflow state based on progress information.
 
         Args:
-            line: A single line from the Snakemake output.
+            logs: The entire log content as a string.
 
         Returns:
-            dict[str, Any] | None: State information or None.
+            SnakemakeWorkflowStatus: An object containing the workflow state
+            and list of TES task IDs.
 
         """
-        if self._PATTERNS["building_dag"].search(line):
-            return {"state": State.INITIALIZING}
-        if self._PATTERNS["nothing_to_do"].search(line):
-            return {"state": State.COMPLETE}
-        if self._PATTERNS["error_in_rule"].search(line):
-            return {"state": State.EXECUTOR_ERROR}
-        if self._PATTERNS["shut_down"].search(line):
-            # Check if the workflow completed successfully
-            if self._PATTERNS["complete"].search(line):
-                return {"state": State.COMPLETE}
-            return {"state": State.EXECUTOR_ERROR}
-        return None
+        # Extract TES task IDs from "[TES] Task submitted: {task_id}" pattern
+        tes_task_pattern = re.compile(r"\[TES\] Task submitted: (\S+)")
+        tes_task_ids = tes_task_pattern.findall(logs)
 
-    def _parse_task(self, line: str) -> dict[str, Any] | None:
-        """Parse task information from a log line.
+        # Determine workflow state based on progress information
+        workflow_state = State.UNKNOWN
 
-        Args:
-            line: A single line from the Snakemake output.
+        # Check for error state
+        if re.search(r"Error in rule", logs):
+            workflow_state = State.EXECUTOR_ERROR
+        # Check for completion states
+        elif re.search(r"Complete log\(s\):", logs) or re.search(
+            r"Nothing to be done\.", logs
+        ):
+            workflow_state = State.COMPLETE
+        # Check for running states
+        elif re.search(r"Select jobs to execute\.\.\.", logs):
+            workflow_state = State.RUNNING
+        # Check for initializing state
+        elif re.search(r"Building DAG of jobs\.\.\.", logs):
+            workflow_state = State.INITIALIZING
 
-        Returns:
-            dict[str, Any] | None: Task information or None.
-
-        """
-        rule_match = self._PATTERNS["executing_rule"].search(line)
-        if rule_match:
-            rule_name = rule_match.group(1)
-            return {
-                "task": {
-                    "id": f"rule_{rule_name}",
-                    "name": rule_name,
-                    "state": State.RUNNING,
-                }
-            }
-
-        finished_match = self._PATTERNS["finished_job"].search(line)
-        if finished_match:
-            rule_name = finished_match.group(1)
-            return {
-                "task": {
-                    "id": f"rule_{rule_name}",
-                    "name": rule_name,
-                    "state": State.COMPLETE,
-                }
-            }
-        return None
-
-    def _parse_output(self, line: str) -> dict[str, Any] | None:
-        """Parse output file information from a log line.
-
-        Args:
-            line: A single line from the Snakemake output.
-
-        Returns:
-            dict[str, Any] | None: Output information or None.
-
-        """
-        if self._PATTERNS["output_file"].search(line):
-            parts = line.split(":", 1)
-            if len(parts) == 2:  # noqa: PLR2004
-                output_path = parts[1].strip()
-                return {"output": {"output_file": output_path}}
-        return None
-
-    def parse_log_line(self, line: str) -> dict[str, Any] | None:
-        """Parse a Snakemake log line and extract workflow state information.
-
-        Args:
-            line: A single line from the Snakemake output.
-
-        Returns:
-            dict[str, Any] | None: A dictionary containing parsed information
-                such as state, task info, etc., or None if no relevant info.
-
-        """
-        # Try to parse state first
-        result = self._parse_state(line)
-        if result:
-            return result
-
-        # Try to parse task information
-        result = self._parse_task(line)
-        if result:
-            return result
-
-        # Try to parse output information
-        return self._parse_output(line)
+        return WorkflowStatus(
+            task_ids=tes_task_ids,
+            workflow_state=workflow_state,
+        )

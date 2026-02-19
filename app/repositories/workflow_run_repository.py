@@ -4,10 +4,13 @@ This module provides a repository for storing and retrieving workflow run state.
 """
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.repositories.base import BaseRepository
-from app.schemas.wes import State
+
+if TYPE_CHECKING:
+    from app.schemas import State
+    from app.services.executors.base import WorkflowStatus
 
 
 class WorkflowRunRepository(BaseRepository):
@@ -62,8 +65,23 @@ class WorkflowRunRepository(BaseRepository):
         """
         return list(self._runs.values())
 
+    def update_status(self, run_id: str, status: WorkflowStatus) -> None:
+        """Update workflow run status.
+
+        Args:
+            run_id: The unique identifier of the workflow run.
+            status: The new status of the workflow run.
+
+        """
+        if run_id in self._runs:
+            self._runs[run_id]["state"] = status.workflow_state
+            self._runs[run_id]["task_ids"] = status.task_ids
+            self._runs[run_id]["last_updated"] = datetime.now(UTC).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+
     def update_state(self, run_id: str, state: State) -> None:
-        """Update workflow state.
+        """Update workflow run state.
 
         Args:
             run_id: The unique identifier of the workflow run.
@@ -76,52 +94,14 @@ class WorkflowRunRepository(BaseRepository):
                 "%Y-%m-%dT%H:%M:%SZ"
             )
 
-    def get_active_runs(self) -> list[dict[str, Any]]:
-        """Get all active (non-terminal) runs.
-
-        Returns:
-            list[dict[str, Any]]: A list of active workflow runs.
-
-        """
-        terminal_states = {
-            State.COMPLETE,
-            State.EXECUTOR_ERROR,
-            State.SYSTEM_ERROR,
-            State.CANCELED,
-            State.PREEMPTED,
-        }
-        return [
-            run
-            for run in self._runs.values()
-            if run.get("state") not in terminal_states
-        ]
-
-    def update_log_path(self, run_id: str, log_path: str) -> None:
-        """Update the log file path for a workflow run.
+    def update_end_time(self, run_id: str) -> None:
+        """Update workflow run end time.
 
         Args:
             run_id: The unique identifier of the workflow run.
-            log_path: The path to the log file.
 
         """
         if run_id in self._runs:
-            self._runs[run_id]["log_path"] = log_path
-            self._runs[run_id]["last_updated"] = datetime.now(UTC).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            )
-
-    def update_end_time(self, run_id: str, end_time: str | None = None) -> None:
-        """Update the end time for a workflow run.
-
-        Args:
-            run_id: The unique identifier of the workflow run.
-            end_time: Optional end time string. If None, uses current time.
-
-        """
-        if run_id in self._runs:
-            if end_time is None:
-                end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-            self._runs[run_id]["end_time"] = end_time
-            self._runs[run_id]["last_updated"] = datetime.now(UTC).strftime(
+            self._runs[run_id]["end_time"] = datetime.now(UTC).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
             )

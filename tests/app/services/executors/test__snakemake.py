@@ -1,6 +1,7 @@
 """Tests for SnakemakeSubprocessExecutor."""
 
 from app.config import SnakemakeConfig
+from app.schemas.wes import State
 from app.services.executors.snakemake import SnakemakeSubprocessExecutor
 
 
@@ -100,3 +101,74 @@ class TestSnakemakeSubprocessExecutorBuildCommand:
 
         assert isinstance(command, list)
         assert all(isinstance(item, str) for item in command)
+
+    def test_get_status_initializing(self) -> None:
+        """Test get_status with initializing state."""
+        logs = "Building DAG of jobs..."
+        result = self.executor.get_status(logs)
+
+        assert result.task_ids == []
+        assert result.workflow_state == State.INITIALIZING
+
+    def test_get_status_running(self) -> None:
+        """Test get_status with running state."""
+        logs = """Select jobs to execute...
+[TES] Task submitted: abc123
+[TES] Task submitted: def456"""
+        result = self.executor.get_status(logs)
+
+        assert result.task_ids == ["abc123", "def456"]
+        assert result.workflow_state == State.RUNNING
+
+    def test_get_status_complete_with_tes_tasks(self) -> None:
+        """Test get_status with complete state and TES tasks."""
+        logs = """Building DAG of jobs...
+Select jobs to execute...
+[TES] Task submitted: abc123
+[TES] Task submitted: def456
+Finished jobid: 1
+Finished jobid: 2
+2 of 2 steps (100%) done
+Complete log(s):"""
+        result = self.executor.get_status(logs)
+
+        assert result.task_ids == ["abc123", "def456"]
+        assert result.workflow_state == State.COMPLETE
+
+    def test_get_status_error(self) -> None:
+        """Test get_status with error state."""
+        logs = """Building DAG of jobs...
+Select jobs to execute...
+[TES] Task submitted: abc123
+Error in rule myrule:"""
+        result = self.executor.get_status(logs)
+
+        assert result.task_ids == ["abc123"]
+        assert result.workflow_state == State.EXECUTOR_ERROR
+
+    def test_get_status_nothing_to_do(self) -> None:
+        """Test get_status with nothing to do state."""
+        logs = "Nothing to be done."
+        result = self.executor.get_status(logs)
+
+        assert result.task_ids == []
+        assert result.workflow_state == State.COMPLETE
+
+    def test_get_status_empty_log(self) -> None:
+        """Test get_status with empty log."""
+        logs = ""
+        result = self.executor.get_status(logs)
+
+        assert result.task_ids == []
+        assert result.workflow_state == State.UNKNOWN
+
+    def test_get_status_no_tes_tasks(self) -> None:
+        """Test get_status with no TES tasks."""
+        logs = """Building DAG of jobs...
+Select jobs to execute...
+Finished jobid: 1
+Complete log(s):"""
+        result = self.executor.get_status(logs)
+
+        assert result.task_ids == []
+        assert result.workflow_state == State.COMPLETE

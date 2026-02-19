@@ -46,49 +46,17 @@ The WES service requires two components to run:
 
 **Note**: Redis is already running in the DevContainer. If running locally, start Redis with `redis-server`.
 
-#### Option 1: Worker and Beat in Same Process (Recommended for Development)
-
-```bash
-# Start Celery worker with Beat scheduler enabled
-celery -A app.celery_app worker --beat --loglevel=info
-
-# Start FastAPI application in another terminal
-uvicorn app.main:app --reload
-```
-
-This single command starts both the Celery worker and the Celery Beat scheduler in one process. The Beat scheduler will automatically trigger the `monitor_workflows` task at the configured interval.
-
-#### Option 2: Separate Processes (Recommended for Production)
+#### Running the Services
 
 ```bash
 # Terminal 1: Start Celery worker
 celery -A app.celery_app worker --loglevel=info
 
-# Terminal 2: Start Celery Beat scheduler
-celery -A app.celery_app beat --loglevel=info
-
-# Terminal 3: Start FastAPI application
-uvicorn app.main:app --reload
-```
-
-#### Option 3: Disable Celery Beat (Manual Monitoring Only)
-
-If you want to disable automatic periodic monitoring, set `PROCESS_MONITOR_CELERY_BEAT_ENABLED=false` in your `.env.local` file:
-
-```bash
-# .env.local
-PROCESS_MONITOR_CELERY_BEAT_ENABLED=false
-```
-
-Then start just the worker:
-
-```bash
-celery -A app.celery_app worker --loglevel=info
+# Terminal 2: Start FastAPI application
 uvicorn app.main:app --reload
 ```
 
 The API will be available at `http://localhost:8000` with interactive docs at `http://localhost:8000/docs`.
-
 
 ## 📚 Development Workflow
 
@@ -139,7 +107,7 @@ You can also run tools directly:
 uv run pytest
 
 # Run specific test file
-uv run pytest tests/tools/test__logger.py
+uv run pytest tests/app/services/test__executor.py
 
 # Format with Ruff
 uv run ruff format .
@@ -173,30 +141,49 @@ Configured hooks:
 
 ## 🔧 Configuration
 
-### Celery Configuration
+Configuration is managed via environment variables in `.env.local` and `.env` files.
 
-Celery settings can be configured via environment variables in `.env.local`:
+### Application Configuration
+
+```bash
+# Application settings
+DEBUG=false
+IS_LOCAL=false
+```
+
+### Celery Configuration
 
 ```bash
 # Celery Configuration
 CELERY_BROKER_URL=redis://localhost:6379/0
 CELERY_RESULT_BACKEND=redis://localhost:6379/0
-CELERY_TASK_TRACK_STARTED=true
-CELERY_TASK_TIME_LIMIT=86400  # 24 hours
-CELERY_TASK_SOFT_TIME_LIMIT=82800  # 23 hours
+CELERY_PROCESS_MONITOR_POLLING_INTERVAL=30
+CELERY_PROCESS_MONITOR_LOG_DIR=/logs/wes_logs
 ```
 
-### Workflow Engines
-
-The service supports multiple workflow engines:
-
-- **Mock**: A mock engine for testing (default)
-- **Snakemake**: Executes Snakemake workflows via Celery workers
-
-To enable the Snakemake engine, ensure Snakemake is installed:
+### Snakemake Configuration
 
 ```bash
-uv add snakemake
+# Snakemake settings
+SNAKEMAKE_JOBS=4
+SNAKEMAKE_TES_URL=http://localhost:8000
+SNAKEMAKE_TES_USER=your_username
+SNAKEMAKE_TES_PASSWORD=your_password
+SNAKEMAKE_DEFAULT_STORAGE_PROVIDER=s3
+SNAKEMAKE_INPUT_STORAGE_PREFIX=s3://input
+SNAKEMAKE_STORAGE_PREFIX=s3://output
+SNAKEMAKE_S3_ENDPOINT_URL=http://localhost:9000
+SNAKEMAKE_S3_ACCESS_KEY=your_access_key
+SNAKEMAKE_S3_SECRET_KEY=your_secret_key
+SNAKEMAKE_CONTAINER_IMAGE=cerit.io/krko_o/snakemake:2026-02-03
+```
+
+### Workflow Engine Configuration
+
+```bash
+# Workflow engine settings
+ENABLED_WORKFLOW_ENGINES=["mock", "snakemake"]
+DEFAULT_WORKFLOW_ENGINE=mock
 ```
 
 ## 🏗️ Architecture
@@ -207,79 +194,168 @@ The service uses a modular architecture with:
 - **Subprocess Executors**: Abstraction layer for running workflow engines as subprocesses
 - **Celery Workers**: Asynchronous task execution for long-running workflows
 - **Redis**: Message broker and result backend for Celery
-- **Process Monitoring**: Real-time monitoring of running workflows via log file polling
+- **Process Monitoring**: Log file-based monitoring of running workflows
+
+### Core Components
+
+1. **API Layer** (`app/api/v1/`):
+   - FastAPI-based REST API implementing GA4GH WES specification
+   - Endpoints for workflow submission, status, cancellation, and task listing
+
+2. **Service Layer** (`app/services/`):
+   - `WorkflowExecutorService`: Orchestrates workflow execution across engines
+   - `engines/`: Workflow engine implementations (Mock, Snakemake)
+   - `executors/`: Subprocess execution with log capture
+   - `monitors/`: Log file parsing for state extraction
+
+3. **Repository Layer** (`app/repositories/`):
+   - `WorkflowRunRepository`: In-memory storage for workflow run state
+   - `TaskRepository`: In-memory storage for task state
+
+4. **Celery Tasks** (`app/services/celery_tasks.py`):
+   - `execute_subprocess_task`: Executes workflow commands in Celery workers
+   - Monitors workflow state via log file parsing
 
 ### Process Monitoring
 
-The system includes a comprehensive process monitoring system that tracks running workflows in real-time:
+The system includes log file based process monitoring:
 
 #### Key Components
 
 1. **ProcessMonitor Base Class** (`app/services/monitors/base.py`):
    - Abstract interface for monitoring implementations
-   - Defines methods for monitoring workflows, getting state, and managing monitoring lifecycle
 
-2. **FileBasedProcessMonitor** (`app/services/monitors/file_based.py`):
-   - Polls log files at configurable intervals (default: 30 seconds)
-   - Parses log output to extract workflow state, task information, and outputs
-   - Updates repositories with real-time state information
-
-3. **Repository Layer** (`app/repositories/`):
-   - `WorkflowRunRepository`: Stores workflow run state and metadata
-   - `TaskRepository`: Stores task state and execution details
-   - In-memory storage with potential for Redis/database backends
-
-4. **Celery Periodic Tasks** (`app/services/celery_tasks.py`):
-   - `monitor_workflows`: Polls all monitored workflows periodically
-   - `start_monitoring`: Starts monitoring a specific workflow run
-   - `stop_monitoring`: Stops monitoring a workflow run
+2. **FileToRepositoryProcessMonitor** (`app/services/monitors/file_based.py`):
+   - Reads log files generated by workflow execution
+   - Parses log output to extract workflow state and TES task IDs
+   - Updates repositories with state information
+   - Called during workflow execution to track progress
 
 #### How It Works
 
-1. When a workflow is executed, logs are written to a file in real-time
-2. The process monitor periodically reads the log file and parses it for state changes
-3. Parsed state and task information are stored in repositories
-4. API endpoints retrieve state from repositories instead of waiting for workflow completion
-5. Monitoring continues until the workflow reaches a terminal state
+1. When a workflow is executed via Celery, logs are written to a file in real-time
+2. The monitor parses log files during execution to extract state changes
+3. Parsed state information is stored in repositories
+4. API endpoints retrieve state from repositories
 
 #### Configuration
 
-Process monitoring can be configured via environment variables:
+Process monitoring is configured via Celery settings:
 
 ```bash
-# Process Monitoring Configuration
-PROCESS_MONITOR_ENABLED=true
-PROCESS_MONITOR_POLLING_INTERVAL=30  # seconds - how often monitor polls log files
-PROCESS_MONITOR_LOG_DIR=/tmp/wes_logs
-PROCESS_MONITOR_CELERY_BEAT_ENABLED=true  # enable/disable periodic monitoring
-PROCESS_MONITOR_CELERY_BEAT_SCHEDULE=30  # seconds - how often Beat triggers monitor_workflows
+CELERY_PROCESS_MONITOR_POLLING_INTERVAL=30  # seconds
+CELERY_PROCESS_MONITOR_LOG_DIR=/logs/wes_logs
 ```
 
-**Configuration Settings Explained:**
+### Workflow Engines
 
-- **`PROCESS_MONITOR_POLLING_INTERVAL`**: Controls how frequently the `FileBasedProcessMonitor` polls log files when actively monitoring workflows. This is used when the monitor reads log files to extract workflow state and task information.
+The service supports multiple workflow engines:
 
-- **`PROCESS_MONITOR_CELERY_BEAT_ENABLED`**: Enables or disables the Celery Beat scheduler. When enabled, Celery Beat will automatically trigger the `monitor_workflows` task at the configured interval. When disabled, monitoring must be triggered manually.
+- **Mock**: A mock engine for testing
+- **Snakemake**: Executes Snakemake workflows via Celery workers
 
-- **`PROCESS_MONITOR_CELERY_BEAT_SCHEDULE`**: Controls how often Celery Beat triggers the `monitor_workflows` task. This task polls all monitored workflows and updates their state in the repositories.
+To use the Snakemake engine:
 
-**How Celery Beat Works:**
+```bash
+# Ensure Snakemake is installed
+uv add snakemake
 
-1. Celery Beat runs as a scheduler that periodically sends the `monitor_workflows` task to the message broker (Redis)
-2. The Celery worker picks up the task from the broker and executes it
-3. The `monitor_workflows` task calls `FileBasedProcessMonitor.poll_all_monitored()`
-4. The monitor reads log files and updates the repositories with workflow state
-
-When running with `--beat`, both the scheduler and worker can run in the same process, sharing the same Celery instance.
+# Submit workflow with engine parameter
+curl -X POST http://localhost:8000/ga4gh/wes/v1/runs \
+  -d "workflow_url=Snakefile" \
+  -d "workflow_type=SMK" \
+  -d "workflow_engine=snakemake"
+```
 
 ### Adding New Workflow Engines
 
 To add a new workflow engine:
 
-1. Create a new executor class in `app/services/executors/` that extends `SubprocessExecutor`
-2. Implement `build_command()` and `parse_log_line()` methods
-3. Create a new engine class in `app/services/engines/` that extends `WorkflowEngine`
-4. Register the engine in `app/dependencies.py`
+1. Create a new executor class in `app/services/executors/` that extends `SubprocessExecutor`:
+```python
+from app.services.executors.base import SubprocessExecutor, WorkflowStatus
+
+class MyWorkflowExecutor(SubprocessExecutor):
+    def build_command(self, workflow_path, workflow_params, engine_parameters):
+        # Build command line arguments
+        return ["myengine", "--workflow", workflow_path]
+
+    def get_status(self, logs: str) -> WorkflowStatus:
+        # Parse logs to extract state
+        return WorkflowStatus(
+            workflow_state=State.COMPLETE,
+            task_ids=[]
+        )
+```
+
+2. Create a new engine class in `app/services/engines/` that extends `WorkflowEngine`:
+```python
+from app.services.engines.base import WorkflowEngine
+
+class MyWorkflowEngine(WorkflowEngine):
+    @property
+    def name(self) -> str:
+        return "myengine"
+
+    async def execute_workflow(self, workflow_url, ...):
+        # Implementation
+        pass
+```
+
+3. Register the engine in `app/dependencies.py`:
+```python
+from app.services.engines.myengine import MyWorkflowEngine
+
+my_engine = MyWorkflowEngine(config.myengine, config.celery)
+workflow_executor.register_engine(my_engine)
+```
+
+## 📁 Project Structure
+
+```
+app/
+├── api/
+│   └── v1/
+│       ├── __init__.py
+│       └── wes.py              # API endpoints
+├── repositories/
+│   ├── base.py
+│   ├── workflow_run_repository.py
+│   └── task_repository.py
+├── schemas/
+│   └── wes.py                  # Pydantic models
+├── services/
+│   ├── celery_tasks.py         # Celery background tasks
+│   ├── workflow_executor.py    # Main service
+│   ├── engines/
+│   │   ├── base.py
+│   │   ├── mock.py
+│   │   └── snakemake.py
+│   ├── executors/
+│   │   ├── base.py
+│   │   └── snakemake.py
+│   └── monitors/
+│       ├── base.py
+│       └── file_based.py
+├── celery_app.py               # Celery configuration
+├── config.py                   # Pydantic settings
+├── dependencies.py             # FastAPI dependencies
+├── logger.py                   # Custom logger
+└── main.py                     # FastAPI app entry point
+```
+
+## 🧪 Testing
+
+```bash
+# Run all tests
+uv run pytest
+
+# Run with coverage
+uv run pytest --cov=app --cov-report=html
+
+# Run specific test
+uv run pytest tests/app/services/test__executor.py::TestWorkflowExecutorService::test_register_engine_success
+```
 
 ## 📄 License
 

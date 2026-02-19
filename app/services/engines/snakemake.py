@@ -5,7 +5,6 @@ using Celery workers with process monitoring.
 """
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.celery_app import celery_app
@@ -19,7 +18,6 @@ if TYPE_CHECKING:
     from app.config import CeleryConfig, SnakemakeConfig
     from app.repositories.task_repository import TaskRepository
     from app.repositories.workflow_run_repository import WorkflowRunRepository
-    from app.services.monitors.file_based import FileBasedProcessMonitor
 
 
 class SnakemakeWorkflowEngine(WorkflowEngine):
@@ -35,7 +33,6 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         celery_config: CeleryConfig,
         workflow_run_repo: WorkflowRunRepository | None = None,
         task_repo: TaskRepository | None = None,
-        monitor: FileBasedProcessMonitor | None = None,
     ) -> None:
         """Initialize the Snakemake workflow engine.
 
@@ -71,20 +68,6 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         else:
             self._task_repo = task_repo
 
-        # Initialize monitor
-        if monitor is None:
-            from app.services.monitors.file_based import FileBasedProcessMonitor
-
-            # Get settings for polling interval
-            self._monitor = FileBasedProcessMonitor(
-                executor=self._executor,
-                workflow_run_repo=self._workflow_run_repo,
-                task_repo=self._task_repo,
-                polling_interval=celery_config.process_monitor_polling_interval,
-            )
-        else:
-            self._monitor = monitor
-
     @property
     def name(self) -> str:
         """Return the name of this workflow engine."""
@@ -93,7 +76,7 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
     @property
     def supported_versions(self) -> list[str]:
         """Return list of supported versions for this engine."""
-        return ["7.x", "8.x"]
+        return ["9.x"]
 
     async def execute_workflow(  # noqa: PLR0913
         self,
@@ -131,17 +114,16 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         import uuid
 
         run_id = str(uuid.uuid4())
-        log_dir = self.celery_config.process_monitor_log_dir
-        Path(log_dir).mkdir(parents=True, exist_ok=True)
-        log_path = Path(log_dir) / f"{run_id}.log"
+        log_path = f"{self.celery_config.process_monitor_log_dir}/{run_id}.log"
 
-        # Submit the task to Celery with log path
+        # Submit the task to Celery with log path and run_id for final parse
         task = celery_app.send_task(
             "app.services.celery_tasks.execute_subprocess_task",
             args=[command],
             kwargs={
                 "executor_name": "snakemake",
-                "log_path": str(log_path),
+                "run_id": run_id,
+                "log_path": log_path,
             },
         )
 
@@ -155,7 +137,6 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             "workflow_engine_version": workflow_engine_version,
             "engine_parameters": engine_parameters,
             "workflow_params": workflow_params,
-            "task_id": task.id,
             "celery_task_id": task.id,
             "start_time": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "end_time": None,
@@ -164,12 +145,6 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
             "tags": {},
         }
         self._workflow_run_repo.save(run_id, run_data)
-
-        # Start monitoring the workflow
-        celery_app.send_task(
-            "app.services.celery_tasks.start_monitoring",
-            args=[run_id, str(log_path)],
-        )
 
         return run_id
 
@@ -328,12 +303,6 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         self._workflow_run_repo.update_state(run_id, State.CANCELED)
         self._workflow_run_repo.update_end_time(run_id)
 
-        # Stop monitoring
-        celery_app.send_task(
-            "app.services.celery_tasks.stop_monitoring",
-            args=[run_id],
-        )
-
     async def list_tasks(
         self,
         run_id: str,
@@ -467,12 +436,3 @@ class SnakemakeWorkflowEngine(WorkflowEngine):
         next_page_token = str(next_offset) if next_offset < total_runs else None
 
         return paginated_runs, next_page_token
-
-    def get_monitor(self) -> FileBasedProcessMonitor:
-        """Get the process monitor instance.
-
-        Returns:
-            FileBasedProcessMonitor: The process monitor instance.
-
-        """
-        return self._monitor

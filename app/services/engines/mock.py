@@ -4,11 +4,9 @@ This module provides a mock implementation of the WorkflowEngine interface
 for testing and development purposes.
 """
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from app.schemas.wes import State
-
+from app.schemas.wes import State
 from app.services.engines.base import WorkflowEngine
 
 
@@ -66,7 +64,7 @@ class MockWorkflowEngine(WorkflowEngine):
         # Store the mock run
         self._runs[run_id] = {
             "run_id": run_id,
-            "state": "QUEUED",
+            "state": State.QUEUED,
             "workflow_url": workflow_url,
             "workflow_type": workflow_type,
             "workflow_type_version": workflow_type_version,

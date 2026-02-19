@@ -47,17 +47,8 @@ class CeleryConfig(BaseSettings):
 
     broker_url: str = "redis://localhost:6379/0"
     result_backend: str = "redis://localhost:6379/0"
-    task_track_started: bool = True
-    task_time_limit: int = 86400  # 24 hours
-    task_soft_time_limit: int = 82800  # 23 hours
-    # Process monitoring settings (used by Celery beat)
-    process_monitor_enabled: bool = True
-    process_monitor_polling_interval: int = 30  # seconds
-    process_monitor_log_dir: str = "/tmp/wes_logs"  # noqa: S108
-    process_monitor_celery_beat_enabled: bool = True
-    process_monitor_celery_beat_schedule: int = (
-        30  # seconds between monitor_workflows tasks
-    )
+    process_monitor_polling_interval: int = 30
+    process_monitor_log_dir: str = "/logs/wes_logs"
 
 
 class SnakemakeConfig(BaseSettings):
@@ -89,6 +80,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(".env.local", ".env"),
         env_file_encoding="utf-8",
+        extra="ignore",
     )
 
     app: AppConfig = AppConfig()

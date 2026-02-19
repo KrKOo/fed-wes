@@ -5,7 +5,10 @@ data access for workflow runs and tasks.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.services.executors.base import WorkflowStatus
 
 
 class BaseRepository(ABC):
@@ -51,5 +54,15 @@ class BaseRepository(ABC):
 
         Returns:
             list[dict[str, Any]]: A list of all entities.
+
+        """
+
+    @abstractmethod
+    def update_status(self, run_id: str, status: WorkflowStatus) -> None:
+        """Update the status of an entity.
+
+        Args:
+            run_id: The unique identifier of the entity.
+            status: The new status to set for the entity.
 
         """

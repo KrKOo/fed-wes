@@ -5,6 +5,6 @@ running workflows and extracting state information from their output logs.
 """
 
 from app.services.monitors.base import ProcessMonitor
-from app.services.monitors.file_based import FileBasedProcessMonitor
+from app.services.monitors.file_based import FileToRepositoryProcessMonitor
 
-__all__ = ["FileBasedProcessMonitor", "ProcessMonitor"]
+__all__ = ["FileToRepositoryProcessMonitor", "ProcessMonitor"]
