@@ -4,50 +4,59 @@ This module defines Celery tasks for executing workflow engines as subprocesses
 and monitoring running workflows.
 """
 
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.celery_app import celery_app
 from app.config import Settings, SnakemakeConfig
-from app.repositories.task_repository import TaskRepository
-from app.repositories.workflow_run_repository import WorkflowRunRepository
+from app.database import AsyncSessionLocal
+from app.services.async_executor import AsyncExecutor
 from app.services.executors.snakemake import SnakemakeSubprocessExecutor
 from app.services.monitors import FileToRepositoryProcessMonitor
 
 if TYPE_CHECKING:
+    from celery.app.task import Task as CeleryTask
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from app.services.executors.base import ExecuteResult, SubprocessExecutor
     from app.services.monitors.base import ProcessMonitor
 
 
 _SETTINGS = Settings().celery
+_ASYNC_EXECUTOR = AsyncExecutor()
+
 # Executor registry - maps executor names to executor instances
 _EXECUTOR_REGISTRY: dict[str, SubprocessExecutor] = {
     "snakemake": SnakemakeSubprocessExecutor(snakemake_config=SnakemakeConfig()),
 }
 
 
-def _get_monitor_for_run(executor: SubprocessExecutor) -> ProcessMonitor:
+def _get_monitor_for_run(
+    executor: SubprocessExecutor,
+    session: AsyncSession,
+) -> ProcessMonitor:
     """Get a process monitor instance for a workflow run.
 
     Args:
         executor: The subprocess executor to use for parsing log lines.
+        session: The async database session to use for repository operations.
 
     Returns:
         ProcessMonitor: An instance of the file-based process monitor.
 
     """
-    workflow_run_repo = WorkflowRunRepository()
-    task_repo = TaskRepository()
-
-    return FileToRepositoryProcessMonitor(executor, workflow_run_repo, task_repo)
+    # Pass the session factory, not a session instance
+    # The monitor will create its own sessions for each update
+    return FileToRepositoryProcessMonitor(executor, session)
 
 
 @celery_app.task(bind=True, name="app.services.celery_tasks.execute_subprocess_task")
 def execute_subprocess_task(
-    self: Any,  # noqa: ANN401, ARG001
+    self: CeleryTask,  # noqa: ARG001
     command: list[str],
     executor_name: str = "snakemake",
     run_id: str = "",
-) -> ExecuteResult:
+) -> None:
     """Execute a subprocess in a Celery worker.
 
     This task executes a workflow engine command as a subprocess and returns
@@ -71,9 +80,17 @@ def execute_subprocess_task(
     """
     executor = _EXECUTOR_REGISTRY.get(executor_name)
     if executor is None:
-        msg = f"Executor '{executor_name}' not found in registry"
+        msg = f"Executor {executor_name} not found in registry"
         raise ValueError(msg)
 
-    log_path = _SETTINGS.process_monitor_log_dir + f"/{run_id}.log"
-    monitor = _get_monitor_for_run(executor)
-    return executor.execute(run_id, command, monitor, log_path=log_path)
+    log_path = Path(_SETTINGS.process_monitor_log_dir) / f"{run_id}.log"
+
+    async def coroutine() -> ExecuteResult:
+        async with AsyncSessionLocal() as session:
+            monitor = _get_monitor_for_run(executor, session)
+            return await executor.execute(
+                run_id, command, monitor, log_path=str(log_path)
+            )
+
+    # Run the async executor using the persistent event loop executor
+    _ASYNC_EXECUTOR.run(coroutine())

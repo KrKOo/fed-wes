@@ -130,7 +130,7 @@ class SnakemakeSubprocessExecutor(SubprocessExecutor):
             workflow_state = State.EXECUTOR_ERROR
         # Check for completion states
         elif re.search(r"Complete log\(s\):", logs) or re.search(
-            r"Nothing to be done\.", logs
+            r"Nothing to be done", logs
         ):
             workflow_state = State.COMPLETE
         # Check for running states

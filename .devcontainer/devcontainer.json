@@ -1,11 +1,13 @@
 {
     "name": "uv",
     "dockerComposeFile": "../.devcontainer/docker-compose.yml",
-    "forwardPorts": [8000, 6379],
+    "forwardPorts": [8000, 6379, 5432, 15433],
     "service": "vscode",
     "runServices": [
         "redis",
-        "vscode"
+        "vscode",
+        "database",
+        "pgadmin"
     ],
     "remoteUser": "vscode",
     "workspaceFolder": "/workspace",

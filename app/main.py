@@ -3,9 +3,38 @@
 This module creates and configures the FastAPI application for the WES API.
 """
 
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
+
 from fastapi import FastAPI
 
 from app.api.v1 import router
+from app.database import close_db
+from app.dependencies import init_database
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+    """Application lifespan handler.
+
+    Handles startup and shutdown events for the application.
+
+    Args:
+        app: The FastAPI application instance.
+
+    Yields:
+        None
+
+    """
+    # Startup: Initialize database
+    await init_database()
+    yield
+    # Shutdown: Add any cleanup code here if needed
+    close_db()
+
 
 app = FastAPI(
     title="Workflow Execution Service",
@@ -13,6 +42,7 @@ app = FastAPI(
     version="1.1.0",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 app.include_router(router, prefix="/ga4gh/wes/v1")

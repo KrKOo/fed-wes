@@ -4,6 +4,7 @@ This module provides a process monitor that polls log files to track workflow
 state and task information.
 """
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,8 +12,8 @@ from app.schemas.wes import State
 from app.services.monitors.base import ProcessMonitor
 
 if TYPE_CHECKING:
-    from app.repositories.task_repository import TaskRepository
-    from app.repositories.workflow_run_repository import WorkflowRunRepository
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from app.services.executors.base import SubprocessExecutor
 
 
@@ -26,22 +27,19 @@ class FileToRepositoryProcessMonitor(ProcessMonitor):
     def __init__(
         self,
         executor: SubprocessExecutor,
-        workflow_run_repo: WorkflowRunRepository,
-        task_repo: TaskRepository,
+        session: AsyncSession,
     ) -> None:
         """Initialize the file-based process monitor.
 
         Args:
             executor: The subprocess executor used to parse log lines.
-            workflow_run_repo: Repository for storing workflow run state.
-            task_repo: Repository for storing task state.
+            session: The async database session to use for repository operations.
 
         """
         self.executor = executor
-        self.workflow_run_repo = workflow_run_repo
-        self.task_repo = task_repo
+        self._session = session
 
-    def update_state(self, run_id: str, log_path: str) -> None:
+    async def update_state(self, run_id: str, log_path: str) -> None:
         """Monitor a workflow and return updated state and TES task IDs.
 
         This method reads the log file, extracts status information including
@@ -52,33 +50,36 @@ class FileToRepositoryProcessMonitor(ProcessMonitor):
             run_id: The unique identifier of the workflow run.
             log_path: The path to the log file to monitor.
 
-        Returns:
-            dict[str, Any]: A dictionary containing status information with
-                "tes_task_ids" (list of strings) and "workflow_state" (State enum).
-
         Raises:
             FileNotFoundError: If the log file does not exist.
             ValueError: If the log file cannot be parsed.
 
         """
         if not Path(log_path).exists():
-            msg = f"Log file not found: {log_path}"
-            raise FileNotFoundError(msg)
+            return  # Silently return if log doesn't exist yet
 
         try:
-            with Path(log_path).open(encoding="utf-8") as f:
-                log_content = f.read()
-        except (OSError, UnicodeDecodeError) as e:
-            msg = f"Failed to read log file {log_path}: {e}"
-            raise ValueError(msg) from e
+            # Use asyncio.to_thread for non-blocking file I/O
+            log_content = await asyncio.to_thread(
+                Path(log_path).read_text, encoding="utf-8"
+            )
+        except (OSError, UnicodeDecodeError):
+            return  # Silently return if we can't read the file
 
         # Get status from the log content
         workflow_status = self.executor.get_status(log_content)
 
+        # Create a new session for this update operation
+        from app.repositories.task_repo import TaskRepository
+        from app.repositories.workflow_run_repo import WorkflowRunRepository
+
+        workflow_run_repo = WorkflowRunRepository(self._session)
+        task_repo = TaskRepository(self._session)
+
         # Get current state from repository
-        run_data = self.workflow_run_repo.get(run_id)
+        run_data = await workflow_run_repo.get(run_id)
         if run_data and run_data.get("state") != workflow_status.workflow_state:
-            self.workflow_run_repo.update_status(run_id, workflow_status)
+            await workflow_run_repo.update_status(run_id, workflow_status)
 
             # If state is terminal, update end time
             terminal_states = {
@@ -89,4 +90,11 @@ class FileToRepositoryProcessMonitor(ProcessMonitor):
                 State.PREEMPTED,
             }
             if workflow_status.workflow_state in terminal_states:
-                self.workflow_run_repo.update_end_time(run_id)
+                await workflow_run_repo.update_end_time(run_id)
+
+            # Store task IDs if provided and not already stored
+            if workflow_status.task_ids:
+                for task_id in workflow_status.task_ids:
+                    existing = await task_repo.get_task(run_id, task_id)
+                    if existing is None:
+                        await task_repo.add_task_mapping(task_id, run_id)

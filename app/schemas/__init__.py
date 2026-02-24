@@ -4,6 +4,7 @@ This package contains Pydantic models for the GA4GH Workflow Execution
 Service (WES) API.
 """
 
+from app.schemas.task import TaskCreate, TaskUpdate
 from app.schemas.wes import (
     DefaultWorkflowEngineParameter,
     ErrorResponse,
@@ -23,6 +24,10 @@ from app.schemas.wes import (
     WorkflowEngineVersion,
     WorkflowTypeVersion,
 )
+from app.schemas.workflow_run import (
+    WorkflowRunCreate,
+    WorkflowRunUpdate,
+)
 
 __all__ = [
     "DefaultWorkflowEngineParameter",
@@ -38,8 +43,12 @@ __all__ = [
     "ServiceInfo",
     "ServiceType",
     "State",
+    "TaskCreate",
     "TaskListResponse",
     "TaskLog",
+    "TaskUpdate",
     "WorkflowEngineVersion",
+    "WorkflowRunCreate",
+    "WorkflowRunUpdate",
     "WorkflowTypeVersion",
 ]

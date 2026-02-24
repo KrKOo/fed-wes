@@ -14,7 +14,7 @@ class ProcessMonitor(ABC):
     """
 
     @abstractmethod
-    def update_state(self, run_id: str, log_path: str) -> None:
+    async def update_state(self, run_id: str, log_path: str) -> None:
         """Monitor a workflow and return updated state and tasks.
 
         This method reads the log file, parses it for state changes and task

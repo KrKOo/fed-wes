@@ -74,6 +74,45 @@ class SnakemakeConfig(BaseSettings):
     container_image: str = "snakemake/snakemake:latest"
 
 
+class DatabaseConfig(BaseSettings):
+    """Database connection settings."""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env.local", ".env"),
+        env_file_encoding="utf-8",
+        env_prefix="DB_",
+        extra="ignore",
+    )
+
+    host: str = "database"
+    port: int = 5432
+    name: str = "postgres"
+    user: str = "postgres"
+    password: str = ""
+
+    @property
+    def url(self) -> str:
+        """Construct database URL from components.
+
+        Returns:
+            str: PostgreSQL connection URL.
+
+        """
+        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+
+    @property
+    def url_local(self) -> str:
+        """Construct database URL for local development.
+
+        Uses localhost with forwarded port for devcontainer development.
+
+        Returns:
+            str: PostgreSQL connection URL for local access.
+
+        """
+        return f"postgresql://{self.user}:{self.password}@localhost:15432/{self.name}"
+
+
 class Settings(BaseSettings):
     """Main settings class that composes all service configurations."""
 
@@ -87,3 +126,4 @@ class Settings(BaseSettings):
     workflow_executor: WorkflowExecutorConfig = WorkflowExecutorConfig()
     celery: CeleryConfig = CeleryConfig()
     snakemake: SnakemakeConfig = SnakemakeConfig()
+    database: DatabaseConfig = DatabaseConfig()

@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from app.schemas import State  # noqa: TC001
+
 if TYPE_CHECKING:
-    from app.schemas import State
     from app.services.monitors import ProcessMonitor
 
 
@@ -73,9 +74,9 @@ class SubprocessExecutor:
 
     def _execute_with_log_file(
         self,
-        run_id: str,
+        run_id: str,  # noqa: ARG002
         command: list[str],
-        monitor: ProcessMonitor,
+        monitor: ProcessMonitor,  # noqa: ARG002
         working_dir: str | None,
         log_path: str,
     ) -> tuple[int, str, str]:
@@ -135,12 +136,12 @@ class SubprocessExecutor:
                         else:
                             stderr_lines.append(line)
 
-                monitor.update_state(run_id, log_path)
+                # Monitor update is handled after execution completes
 
             returncode = process.wait()
             return returncode, "".join(stdout_lines), "".join(stderr_lines)
 
-    def execute(
+    async def execute(
         self,
         run_id: str,
         command: list[str],
@@ -179,7 +180,7 @@ class SubprocessExecutor:
                 end_time=end_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
             )
         finally:
-            monitor.update_state(run_id, log_path)
+            await monitor.update_state(run_id, log_path)
 
         end_time = datetime.now(UTC)
         end_time_str = end_time.strftime("%Y-%m-%dT%H:%M:%SZ")
