@@ -10,7 +10,7 @@ from fastapi import FastAPI
 
 from app.api.v1 import router
 from app.database import close_db
-from app.dependencies import init_database
+from app.dependencies import init_database, init_workflow_engines
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -29,11 +29,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         None
 
     """
-    # Startup: Initialize database
+    # Startup: Initialize database and workflow engines
     await init_database()
+    await init_workflow_engines()
     yield
-    # Shutdown: Add any cleanup code here if needed
-    close_db()
+    # Shutdown: Add any cleanup code
+    await close_db()
 
 
 app = FastAPI(

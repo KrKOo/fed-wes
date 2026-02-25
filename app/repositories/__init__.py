@@ -11,6 +11,7 @@ from app.repositories.exceptions import (
     NotFoundError,
     RepositoryError,
 )
+from app.repositories.factories import get_task_repo, get_workflow_run_repo
 from app.repositories.task_repo import TaskRepository
 from app.repositories.workflow_run_repo import WorkflowRunRepository
 
@@ -22,4 +23,6 @@ __all__ = [
     "RepositoryError",
     "TaskRepository",
     "WorkflowRunRepository",
+    "get_task_repo",
+    "get_workflow_run_repo",
 ]

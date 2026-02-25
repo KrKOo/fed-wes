@@ -9,14 +9,13 @@ from typing import TYPE_CHECKING
 
 from app.celery_app import celery_app
 from app.config import Settings, SnakemakeConfig
-from app.database import AsyncSessionLocal
+from app.repositories.factories import get_task_repo, get_workflow_run_repo
 from app.services.async_executor import AsyncExecutor
 from app.services.executors.snakemake import SnakemakeSubprocessExecutor
 from app.services.monitors import FileToRepositoryProcessMonitor
 
 if TYPE_CHECKING:
-    from celery.app.task import Task as CeleryTask
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from celery.app.task import Task
 
     from app.services.executors.base import ExecuteResult, SubprocessExecutor
     from app.services.monitors.base import ProcessMonitor
@@ -33,26 +32,30 @@ _EXECUTOR_REGISTRY: dict[str, SubprocessExecutor] = {
 
 def _get_monitor_for_run(
     executor: SubprocessExecutor,
-    session: AsyncSession,
 ) -> ProcessMonitor:
     """Get a process monitor instance for a workflow run.
 
     Args:
         executor: The subprocess executor to use for parsing log lines.
-        session: The async database session to use for repository operations.
 
     Returns:
-        ProcessMonitor: An instance of the file-based process monitor.
+        ProcessMonitor: An instance of the file-based process monitor
+            configured with repository factory functions for proper
+            session lifecycle management.
 
     """
-    # Pass the session factory, not a session instance
-    # The monitor will create its own sessions for each update
-    return FileToRepositoryProcessMonitor(executor, session)
+    # Pass repository factories, not session instances
+    # This ensures fresh sessions for each repository operation
+    return FileToRepositoryProcessMonitor(
+        executor,
+        workflow_run_repo_factory=get_workflow_run_repo,
+        task_repo_factory=get_task_repo,
+    )
 
 
 @celery_app.task(bind=True, name="app.services.celery_tasks.execute_subprocess_task")
 def execute_subprocess_task(
-    self: CeleryTask,  # noqa: ARG001
+    self: Task,  # noqa: ARG001
     command: list[str],
     executor_name: str = "snakemake",
     run_id: str = "",
@@ -84,13 +87,11 @@ def execute_subprocess_task(
         raise ValueError(msg)
 
     log_path = Path(_SETTINGS.process_monitor_log_dir) / f"{run_id}.log"
+    # Create monitor with factory functions (no session needed)
+    monitor = _get_monitor_for_run(executor)
 
     async def coroutine() -> ExecuteResult:
-        async with AsyncSessionLocal() as session:
-            monitor = _get_monitor_for_run(executor, session)
-            return await executor.execute(
-                run_id, command, monitor, log_path=str(log_path)
-            )
+        return await executor.execute(run_id, command, monitor, log_path=str(log_path))
 
     # Run the async executor using the persistent event loop executor
     _ASYNC_EXECUTOR.run(coroutine())

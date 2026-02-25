@@ -4,6 +4,7 @@ This module provides async database engine and session management
 using SQLAlchemy.
 """
 
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import (
@@ -58,6 +59,7 @@ async def init_db() -> None:
         await conn.run_sync(Base.metadata.create_all)
 
 
+@asynccontextmanager
 async def get_db() -> AsyncGenerator[AsyncSession]:
     """Get async database session.
 

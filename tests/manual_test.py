@@ -4,6 +4,10 @@ import asyncio
 
 from app.config import CeleryConfig, SnakemakeConfig
 from app.database import AsyncSessionLocal, close_db, init_db
+from app.repositories import (
+    get_task_repo,
+    get_workflow_run_repo,
+)
 from app.services.engines import SnakemakeWorkflowEngine
 
 
@@ -16,10 +20,13 @@ async def main() -> None:
     # Create Celery config (using defaults)
     celery_config = CeleryConfig()
 
-    async with AsyncSessionLocal() as db:
+    async with AsyncSessionLocal() as _db:
         # Create the Snakemake workflow engine
         engine = SnakemakeWorkflowEngine(
-            snakemake_config=snakemake_config, celery_config=celery_config, db=db
+            snakemake_config=snakemake_config,
+            celery_config=celery_config,
+            workflow_run_repo_factory=get_workflow_run_repo,
+            task_repo_factory=get_task_repo,
         )
 
         workflow_url = "Snakefile"  # Replace with your actual workflow path
